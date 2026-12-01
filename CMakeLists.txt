@@ -26,6 +26,7 @@ target_link_libraries(fssui PUBLIC fsscore PkgConfig::FREETYPE)
 enable_testing()
 add_executable(fss-tests tests/tests.cpp)
 target_link_libraries(fss-tests PRIVATE fsscore)
+target_include_directories(fss-tests PRIVATE extras)
 add_test(NAME core COMMAND fss-tests)
 
 if(FSS_BUILD_APP)

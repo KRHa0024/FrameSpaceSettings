@@ -3,6 +3,9 @@
 #include "core/version.h"
 #include "core/gestures.h"
 #include "core/math.h"
+#include "driver/offset_shm.h"
+
+#include <fss_move.h>
 
 #include <cstdio>
 #include <string>
@@ -244,12 +247,55 @@ static void TestVersion()
 	CHECK( r.checkUpdates == s.checkUpdates && r.welcomeDone == s.welcomeDone );
 }
 
+// extras/fss_move.h (for other tools) reads the driver's shared memory: same layout, same move.
+static_assert( offsetof( FssMoveShm, seq ) == offsetof( OffsetShm, seq ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, enabled ) == offsetof( OffsetShm, enabled ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, yaw ) == offsetof( OffsetShm, yaw ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, t ) == offsetof( OffsetShm, t ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, heartbeat ) == offsetof( OffsetShm, heartbeat ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, driverVersion ) == offsetof( OffsetShm, driverVersion ), "fss_move.h layout" );
+static_assert( offsetof( FssMoveShm, driverBeat ) == offsetof( OffsetShm, driverBeat ), "fss_move.h layout" );
+static_assert( sizeof( FssMoveShm ) <= sizeof( OffsetShm ), "fss_move.h layout" );
+
+static void TestMoveReader()
+{
+	static OffsetShm shm{};
+	FssMoveReader r{ (const volatile FssMoveShm *)&shm, sizeof shm, 0 };
+	FssMove m;
+	CHECK( !fss_move_read( &r, &m ) ); // no magic: no driver
+	shm.magic = kOffsetShmMagic;
+	shm.driverVersion = 2;
+	shm.driverBeat = fss_move_now_ns();
+	shm.yaw = 0.6, shm.t[0] = 1, shm.t[1] = -0.5, shm.t[2] = 2;
+	shm.heartbeat = fss_move_now_ns();
+	CHECK( fss_move_read( &r, &m ) && m.yaw == 0 ); // not enabled: identity
+	shm.enabled = 1;
+	CHECK( fss_move_read( &r, &m ) && m.yaw == 0.6 && m.t[0] == 1 && m.t[1] == -0.5 && m.t[2] == 2 );
+	shm.heartbeat -= 3'000'000'000ull; // the app is gone: the driver applies nothing
+	CHECK( fss_move_read( &r, &m ) && m.yaw == 0 && m.t[0] == 0 );
+	shm.heartbeat = fss_move_now_ns();
+	shm.driverBeat -= 2'000'000'000ull; // SteamVR is gone
+	CHECK( !fss_move_read( &r, &m ) );
+	shm.driverBeat = fss_move_now_ns();
+
+	// fss_move_unapply undoes what the driver does to a pose (its world-from-driver transform: R_y(yaw) * p + t).
+	CHECK( fss_move_read( &r, &m ) );
+	const Vec3 raw{ 0.3, 1.6, -1.2 };
+	const Vec3 moved = RotateY( raw, shm.yaw ) + Vec3{ shm.t[0], shm.t[1], shm.t[2] };
+	const double mv[3] = { moved.x, moved.y, moved.z };
+	double back[3];
+	fss_move_unapply( &m, mv, back );
+	CHECK( std::fabs( back[0] - raw.x ) < 1e-12 && std::fabs( back[1] - raw.y ) < 1e-12 && std::fabs( back[2] - raw.z ) < 1e-12 );
+	r.shm = nullptr; // not mapped by fss_move_open: nothing to unmap
+}
+
 int main()
 {
 	TestMath();
 	TestGestures();
 	TestConfig();
 	TestVersion();
+	TestMoveReader();
 	printf( g_failures ? "%d FAILED\n" : "all tests passed\n", g_failures );
 	return g_failures ? 1 : 0;
 }
